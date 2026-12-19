@@ -8,7 +8,7 @@
  * - `lock(key, fn)` — mutual exclusion across processes while `fn` runs; returns `fn`'s result
  * - `seen(eventId) → boolean` and `markSeen(eventId)`
  *
- * @module seller360/stores
+ * @module seller360-site/stores
  */
 
 import { createHash } from 'node:crypto';

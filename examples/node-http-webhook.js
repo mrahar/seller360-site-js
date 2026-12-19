@@ -3,7 +3,7 @@
  */
 
 import { createServer } from 'node:http';
-import { SignatureError } from 'seller360';
+import { SignatureError } from 'seller360-site';
 
 import { site } from './shop.js';
 

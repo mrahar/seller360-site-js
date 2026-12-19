@@ -5,7 +5,7 @@
  * when any `v1` matches (constant-time) and `|now - t| ≤ tolerance`. During a
  * secret rotation the header carries two `v1` values; all are kept.
  *
- * @module seller360/signature
+ * @module seller360-site/signature
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';

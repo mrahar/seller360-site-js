@@ -3,7 +3,7 @@
  * wired to your shop. Replace the `shop` functions with your own database code.
  */
 
-import { Client, FileStore, Refusal, Site, toSiteCurrency } from 'seller360';
+import { Client, FileStore, Refusal, Site, toSiteCurrency } from 'seller360-site';
 
 // Placeholder for your shop's own data layer.
 const shop = {

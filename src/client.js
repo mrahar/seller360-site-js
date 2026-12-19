@@ -5,7 +5,7 @@
  * `Retry-After`, answer unwrapping and typed errors. Every network call goes
  * through `options.transport`.
  *
- * @module seller360/client
+ * @module seller360-site/client
  */
 
 import { randomUUID } from 'node:crypto';
@@ -23,7 +23,7 @@ import { FetchTransport } from './transport.js';
 export const VERSION = '0.1.0';
 
 /** The User-Agent sent with every request. */
-export const USER_AGENT = `seller360-js/${VERSION}`;
+export const USER_AGENT = `seller360-site-js/${VERSION}`;
 
 const RETRY_STATUSES = new Set([429, 502, 503, 504]);
 const RETRY_AFTER_CAP = 60;

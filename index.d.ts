@@ -1,4 +1,4 @@
-// Type definitions for seller360 0.1.0 (hand-written; the source is plain JavaScript in src/).
+// Type definitions for seller360-site 0.1.0 (hand-written; the source is plain JavaScript in src/).
 // Server-side only: the site connection key must never reach a browser.
 
 // --- Transport ---------------------------------------------------------------------------

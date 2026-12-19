@@ -7,7 +7,7 @@
  */
 
 import express from 'express';
-import { SignatureError } from 'seller360';
+import { SignatureError } from 'seller360-site';
 
 import { site } from './shop.js';
 

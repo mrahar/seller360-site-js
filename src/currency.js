@@ -2,7 +2,7 @@
  * Money conversion. Seller 360 always speaks integer rials (IRR); a shop may
  * show prices in another unit.
  *
- * @module seller360/currency
+ * @module seller360-site/currency
  */
 
 /** Rials per unit of each shop currency Seller 360 recognises. */

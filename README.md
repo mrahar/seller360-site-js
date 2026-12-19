@@ -1,4 +1,4 @@
-# seller360-js
+# seller360-site-js
 
 <div dir="rtl">
 
@@ -24,13 +24,13 @@ commands. The full low-level API stays available next to it.
 ## Install
 
 ```sh
-npm install github:mrahar/seller360-js
+npm install github:mrahar/seller360-site-js
 ```
 
 ## Quick start
 
 ```js
-import { Client } from 'seller360';
+import { Client } from 'seller360-site';
 
 const client = new Client(process.env.S360_SITE_KEY);
 
@@ -70,7 +70,7 @@ Every method of the API is on `Client` (one per operation of `spec/site.yaml`):
 ## The `Site` helper
 
 ```js
-import { Client, FileStore, Refusal, Site, toSiteCurrency } from 'seller360';
+import { Client, FileStore, Refusal, Site, toSiteCurrency } from 'seller360-site';
 
 const client = new Client(process.env.S360_SITE_KEY);
 const store = new FileStore('/var/lib/myshop/seller360'); // outside the web root
@@ -146,7 +146,7 @@ the **raw body** with `express.raw` (not `express.json`):
 
 ```js
 import express from 'express';
-import { SignatureError } from 'seller360';
+import { SignatureError } from 'seller360-site';
 import { site } from './seller360-site.js';
 
 const app = express();
@@ -188,7 +188,7 @@ acknowledgement), and runs pending order commands.
 ## Checkout: hold and confirm
 
 ```js
-import { ShortError } from 'seller360';
+import { ShortError } from 'seller360-site';
 
 // The buyer enters checkout.
 try {

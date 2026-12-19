@@ -3,7 +3,7 @@
  * release when the cart is abandoned.
  */
 
-import { ShortError } from 'seller360';
+import { ShortError } from 'seller360-site';
 
 import { client, site } from './shop.js';
 

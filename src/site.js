@@ -3,7 +3,7 @@
  * helper handles chunking, versions, acknowledgements, webhooks, recovery and
  * order commands.
  *
- * @module seller360/site
+ * @module seller360-site/site
  */
 
 import { ApiError, Refusal } from './errors.js';

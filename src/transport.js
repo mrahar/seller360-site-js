@@ -4,7 +4,7 @@
  * A transport is any object with `send(request) → Promise<response>`. Tests
  * pass a fake one; production uses {@link FetchTransport} (global `fetch`).
  *
- * @module seller360/transport
+ * @module seller360-site/transport
  */
 
 /**

@@ -4,7 +4,7 @@
  * Every error the library throws on purpose extends {@link Seller360Error}, so
  * `catch (e) { if (e instanceof Seller360Error) ... }` separates them from bugs.
  *
- * @module seller360/errors
+ * @module seller360-site/errors
  */
 
 /** Base class of every error this library throws on purpose. */
