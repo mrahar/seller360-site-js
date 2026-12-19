@@ -207,6 +207,11 @@ export class Site {
    * on any other error so Seller 360 retries. An event id already handled is
    * skipped (the event is still returned).
    *
+   * The duplicate check, the dispatch and marking the id seen run under
+   * `store.lock("event:<id>")`, so two deliveries of the same event at once
+   * dispatch it only once. The id is marked seen only after the dispatch
+   * succeeded, so a failed handler is retried on the next delivery.
+   *
    * @param {string|Uint8Array} rawBody The body exactly as received.
    * @param {string} signatureHeader The `S360-Signature` header.
    * @param {string|string[]} secret The webhook secret.
@@ -221,10 +226,37 @@ export class Site {
     const text = typeof rawBody === 'string' ? rawBody : Buffer.from(rawBody).toString('utf8');
     const event = JSON.parse(text);
     const id = event?.id;
-    if (id && await this.store.seen(`event:${id}`)) return event;
-    await this._dispatch(event);
-    if (id) await this.store.markSeen(`event:${id}`);
+    if (!id) {
+      await this._dispatch(event);
+      return event;
+    }
+    await this._locked(`event:${id}`, async () => {
+      if (await this.store.seen(`event:${id}`)) return;
+      await this._dispatch(event);
+      await this.store.markSeen(`event:${id}`);
+    });
     return event;
+  }
+
+  /**
+   * @private Run `fn` under `store.lock(key)` and throw its error only after
+   * the lock is released. A transactional store rolls back what `fn` wrote
+   * when `fn` throws; the values written here record work already done on
+   * the shop (an applied version, a command whose callback ran), so they must
+   * stay: the error is carried out of the lock, which then commits.
+   */
+  async _locked(key, fn) {
+    let failure = null;
+    const result = await this.store.lock(key, async () => {
+      try {
+        return await fn();
+      } catch (err) {
+        failure = { err };
+        return undefined;
+      }
+    });
+    if (failure) throw failure.err;
+    return result;
   }
 
   /** @private */
@@ -248,7 +280,9 @@ export class Site {
 
   /**
    * Apply a stock notice if newer than the stored version, then acknowledge it
-   * (even when stale) and advance `last_notice`.
+   * (even when stale). It does not move `last_notice`: only `recover()` does,
+   * after it applied a notice it read in order. A webhook may arrive while an
+   * earlier notice was lost; moving the cursor past it would skip the lost one.
    * @param {{row: string, version: number, quantity: number, notice_id?: number}} notice
    * @returns {Promise<{applied: boolean}>}
    */
@@ -264,13 +298,15 @@ export class Site {
     });
     this._cache.delete(row);
     await this.client.ackStock(row, version);
-    if (Number.isInteger(notice.notice_id)) {
-      await this.store.lock('last_notice', async () => {
-        const last = (await this.store.get('last_notice')) ?? 0;
-        if (notice.notice_id > last) await this.store.set('last_notice', notice.notice_id);
-      });
-    }
     return { applied };
+  }
+
+  /** @private Raise `last_notice` to `noticeId` if it is larger. */
+  async _advanceLastNotice(noticeId) {
+    await this.store.lock('last_notice', async () => {
+      const last = (await this.store.get('last_notice')) ?? 0;
+      if (noticeId > last) await this.store.set('last_notice', noticeId);
+    });
   }
 
   /**
@@ -304,6 +340,12 @@ export class Site {
    * Carry out a Shipped or Cancel command: call `onOrderCommand`, report the
    * units (`ship` with ref `cmd-<command>`, or `cancel`), then post `done`.
    * A `Refusal` posts `refused`. `command_closed` counts as success.
+   *
+   * The whole command runs under `store.lock("command:<command>")`. Once the
+   * callback returned, `command_done:<command>` is stored; a later run
+   * (webhook retry or `recover()`) after a failed report skips the callback
+   * and only finishes the reports with the same idempotency keys
+   * (`cmd-ship-<command>`, `cmd-cancel-<command>`, `cmd-result-<status>-<command>`).
    * Does nothing without an `onOrderCommand` callback.
    * @param {{command: string, order: string, action: 'ship'|'cancel', lines: Array<{row: string, quantity: number}>|null}} data
    * @returns {Promise<'done'|'refused'|null>}
@@ -312,21 +354,28 @@ export class Site {
     if (typeof this.callbacks.onOrderCommand !== 'function') return null;
     const { command, order, action } = data;
     const lines = Array.isArray(data.lines) && data.lines.length ? data.lines : null;
-    try {
-      await this.callbacks.onOrderCommand({ command, order, action, lines });
-    } catch (err) {
-      if (!(err instanceof Refusal)) throw err;
-      await this._result(command, 'refused', err.reason);
-      return 'refused';
-    }
-    if (action === 'ship') {
-      const toShip = lines ?? await this._remaining(order);
-      if (toShip.length) await this.client.shipRaw(order, `cmd-${command}`, toShip, `cmd-ship-${command}`);
-    } else if (action === 'cancel') {
-      await this.client.cancelRaw(order, lines, `cmd-cancel-${command}`);
-    }
-    await this._result(command, 'done');
-    return 'done';
+    const doneKey = `command_done:${command}`;
+    return this._locked(`command:${command}`, async () => {
+      const done = await this.store.get(doneKey);
+      if (done === null || done === undefined) {
+        try {
+          await this.callbacks.onOrderCommand({ command, order, action, lines });
+        } catch (err) {
+          if (!(err instanceof Refusal)) throw err;
+          await this._result(command, 'refused', err.reason);
+          return 'refused';
+        }
+        await this.store.set(doneKey, 1);
+      }
+      if (action === 'ship') {
+        const toShip = lines ?? await this._remaining(order);
+        if (toShip.length) await this.client.shipRaw(order, `cmd-${command}`, toShip, `cmd-ship-${command}`);
+      } else if (action === 'cancel') {
+        await this.client.cancelRaw(order, lines, `cmd-cancel-${command}`);
+      }
+      await this._result(command, 'done');
+      return 'done';
+    });
   }
 
   /** @private Units of each line not yet shipped or cancelled. */
@@ -340,7 +389,7 @@ export class Site {
   /** @private */
   async _result(command, status, reason) {
     try {
-      await this.client.postCommandResult(command, status, reason);
+      await this.client.postCommandResult(command, status, reason, `cmd-result-${status}-${command}`);
     } catch (err) {
       if (!isCode(err, 'command_closed')) throw err;
     }
@@ -350,6 +399,8 @@ export class Site {
 
   /**
    * Catch up on anything a missed webhook did not deliver (run it every few minutes).
+   * Stock notices are read after `last_notice`, which moves to each notice's
+   * id once it is applied (only here, never from a webhook).
    * @returns {Promise<{stock: number, prices: number, commands: number}>}
    */
   async recover() {
@@ -361,7 +412,10 @@ export class Site {
       for (const notice of notices) {
         await this.applyStock(notice);
         counts.stock += 1;
-        if (notice.notice_id > after) after = notice.notice_id;
+        if (Number.isInteger(notice.notice_id) && notice.notice_id > after) {
+          after = notice.notice_id;
+          await this._advanceLastNotice(after);
+        }
       }
       if (!page?.hasMore || notices.length === 0) break;
     }

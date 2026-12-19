@@ -4,6 +4,27 @@ All notable changes to this library are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Recovery no longer skips a lost stock notice: only `recover()` moves
+  `last_notice` (to each notice it read and applied in order); a notice
+  applied from a webhook leaves it alone.
+- An order command whose callback succeeded but whose report failed no longer
+  calls `onOrderCommand` again: the command runs under
+  `store.lock("command:<id>")`, `command_done:<id>` is stored after the
+  callback, and a retry only finishes the reports with the same keys. The
+  result is posted with the key `cmd-result-<status>-<command>`.
+- `FileStore` no longer takes over a live lock after 30 s: a holder touches its
+  lock file every 10 s (`refreshEvery`), a lock file is stale only when not
+  touched for 10 minutes (`staleAfter`, was 30 s), and a holder removes only
+  its own lock file.
+- `FileStore` syncs its temporary state file before renaming it over the state
+  file, and removes the temporary file when the write fails.
+- `handleWebhook` checks for a duplicate, dispatches and marks the event seen
+  under `store.lock("event:<id>")`, so two deliveries of the same event at
+  once dispatch it only once.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

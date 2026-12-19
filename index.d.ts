@@ -433,7 +433,11 @@ type MaybePromise<T> = T | Promise<T>;
 export interface Store {
   get(key: string): MaybePromise<number | null>;
   set(key: string, value: number): MaybePromise<void>;
-  /** Mutual exclusion across processes while `fn` runs; returns `fn`'s result. */
+  /**
+   * Mutual exclusion across processes while `fn` runs; returns `fn`'s result.
+   * Must allow a different key to be locked inside `fn` (the webhook lock
+   * `event:<id>` holds `stock:<row>`, `price:<row>` or `command:<id>`).
+   */
   lock<T>(key: string, fn: () => MaybePromise<T>): MaybePromise<T>;
   seen(eventId: string): MaybePromise<boolean>;
   markSeen(eventId: string): MaybePromise<void>;
@@ -450,8 +454,13 @@ export class MemoryStore implements Store {
 }
 
 export class FileStore implements Store {
-  /** `staleAfter` and `waitFor` in seconds (30 and 60). */
-  constructor(dir: string, options?: { staleAfter?: number; waitFor?: number });
+  /**
+   * Seconds: `staleAfter` (600) is the age of a lock file's modification time
+   * after which it is treated as left by a dead process; `waitFor` (60) is
+   * the longest wait for a lock; `refreshEvery` (10) is how often a holder
+   * touches its lock file while `fn` runs.
+   */
+  constructor(dir: string, options?: { staleAfter?: number; waitFor?: number; refreshEvery?: number });
   readonly dir: string;
   get(key: string): Promise<number | null>;
   set(key: string, value: number): Promise<void>;
@@ -529,10 +538,18 @@ export class Site {
   /** Pass a stable key (your cancellation id); without one a random key is used. */
   cancel(order: string, lines?: Line[] | null, key?: string): Promise<CancelAnswer>;
 
-  /** Verify, deduplicate and dispatch; returns the event. Throws `SignatureError`. */
+  /**
+   * Verify, deduplicate and dispatch; returns the event. Throws `SignatureError`.
+   * The duplicate check, dispatch and `markSeen` run under `store.lock("event:<id>")`.
+   */
   handleWebhook(rawBody: string | Uint8Array, signatureHeader: string, secret: string | string[]): Promise<WebhookEvent>;
+  /** Apply if newer, then ack. Does not move `last_notice` (only `recover()` does). */
   applyStock(notice: StockEvent): Promise<{ applied: boolean }>;
   applyPrice(data: SitePrice): Promise<{ applied: boolean }>;
+  /**
+   * Under `store.lock("command:<id>")`; stores `command_done:<id>` after
+   * `onOrderCommand` returns, so a retry after a failed report does not call it again.
+   */
   runCommand(data: OrderCommand): Promise<'done' | 'refused' | null>;
   recover(): Promise<{ stock: number; prices: number; commands: number }>;
   pushOrderHistory(orders: Iterable<PastOrder> | AsyncIterable<PastOrder>): Promise<PastOrdersWritten>;

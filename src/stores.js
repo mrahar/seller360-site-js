@@ -11,7 +11,7 @@
  * @module seller360-site/stores
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -83,12 +83,20 @@ export class MemoryStore {
  * A store in one JSON file (`<dir>/seller360-state.json`), safe across processes.
  *
  * Locks are lock files created exclusively (`wx`) in `dir`, retried with
- * backoff; a lock file older than 30 seconds is treated as stale and removed.
+ * backoff. While `fn` runs, the holder touches its lock file every
+ * `refreshEvery` seconds (10), so a slow callback keeps its lock. A lock file
+ * whose modification time is older than `staleAfter` seconds (600) belongs to
+ * a process that died and is removed. A holder removes its lock file only if
+ * it still holds its own token.
+ *
+ * The state file is written to a temporary file in the same directory,
+ * synced, and renamed over it, so a crash never leaves a half-written state.
  */
 export class FileStore {
   /**
    * @param {string} dir A writable directory (created if missing), outside the web root.
-   * @param {{staleAfter?: number, waitFor?: number}} [options] Seconds: stale lock age (30), longest wait (60).
+   * @param {{staleAfter?: number, waitFor?: number, refreshEvery?: number}} [options]
+   *   Seconds: stale lock age (600), longest wait (60), lock refresh interval (10).
    */
   constructor(dir, options = {}) {
     if (typeof dir !== 'string' || dir === '') throw new TypeError('FileStore needs a directory.');
@@ -97,7 +105,9 @@ export class FileStore {
     /** @private */
     this._file = path.join(dir, 'seller360-state.json');
     /** @private */
-    this._staleAfter = (options.staleAfter ?? 30) * 1000;
+    this._staleAfter = (options.staleAfter ?? 600) * 1000;
+    /** @private */
+    this._refreshEvery = (options.refreshEvery ?? 10) * 1000;
     /** @private */
     this._waitFor = (options.waitFor ?? 60) * 1000;
     /** @private */
@@ -124,9 +134,20 @@ export class FileStore {
 
   /** @private */
   async _write(state) {
-    const tmp = `${this._file}.${process.pid}.${Date.now()}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(state));
-    await fs.rename(tmp, this._file);
+    const tmp = `${this._file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      const handle = await fs.open(tmp, 'wx');
+      try {
+        await handle.writeFile(JSON.stringify(state));
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.rename(tmp, this._file);
+    } catch (err) {
+      await fs.unlink(tmp).catch(() => {});
+      throw err;
+    }
   }
 
   /** @private Read, change and write the state file under its own lock. */
@@ -176,23 +197,34 @@ export class FileStore {
     await this._mkdir();
     const name = createHash('sha256').update(String(key)).digest('hex').slice(0, 40);
     const file = path.join(this.dir, `${name}.lock`);
-    await this._acquire(file);
+    const token = `${process.pid} ${randomBytes(8).toString('hex')}`;
+    await this._acquire(file, token);
+    const refresh = setInterval(() => {
+      const now = new Date();
+      fs.utimes(file, now, now).catch(() => {});
+    }, this._refreshEvery);
+    refresh.unref?.();
     try {
       return await fn();
     } finally {
-      await fs.unlink(file).catch(() => {});
+      clearInterval(refresh);
+      const held = await fs.readFile(file, 'utf8').catch(() => null);
+      if (held === token) await fs.unlink(file).catch(() => {});
     }
   }
 
   /** @private */
-  async _acquire(file) {
+  async _acquire(file, token) {
     const started = Date.now();
     let wait = 5;
     for (;;) {
       try {
         const handle = await fs.open(file, 'wx');
-        await handle.writeFile(`${process.pid} ${Date.now()}`);
-        await handle.close();
+        try {
+          await handle.writeFile(token);
+        } finally {
+          await handle.close();
+        }
         return;
       } catch (err) {
         if (err.code !== 'EEXIST') throw err;

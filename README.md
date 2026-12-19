@@ -114,16 +114,18 @@ export const site = new Site(client, store, {
 | `confirm(cart, order, lines, amounts)` | Records the payment with key `confirm-<order>`, so a doubled payment callback never confirms twice. |
 | `ship(order, ref, lines)` / `returnUnits(order, ref, lines)` | Keys `ship-<order>-<ref>` / `return-<order>-<ref>`. |
 | `cancel(order, lines?, key?)` | Cancels unshipped units (see below about `key`). |
-| `handleWebhook(rawBody, signature, secret)` | Verifies, skips duplicates, dispatches. |
+| `handleWebhook(rawBody, signature, secret)` | Verifies, then under `store.lock("event:<id>")` skips a duplicate, dispatches and marks the id seen (only after success), so two deliveries at once dispatch once. |
 | `applyStock(notice)` / `applyPrice(data)` | Apply a newer version under a lock, then acknowledge. |
-| `runCommand(command)` | Runs `onOrderCommand`, reports the units, posts the result. |
+| `runCommand(command)` | Under `store.lock("command:<id>")`: runs `onOrderCommand` once (stores `command_done:<id>`), reports the units, posts the result. |
 | `recover()` | Catches up on everything missed; returns `{stock, prices, commands}`. |
 | `pushOrderHistory(orders)` | Imports past orders in chunks of ≤ 50 orders and ≤ 500 lines. |
 
 **Stock and prices are versioned.** `applyStock` calls `onStock` only when the
 version is newer than the one stored for that row, then always acknowledges
-(acknowledging a stale version is harmless) and remembers the largest
-`notice_id` for `recover()`.
+(acknowledging a stale version is harmless). It does not move `last_notice`:
+only `recover()` does, to each notice it read and applied in order. If an
+earlier notice was lost and a later one arrives by webhook, `recover()` still
+fetches the lost one (re-reading the later one is harmless: stale, acked again).
 
 **Order commands.** For `ship` with `lines: null` the helper reads the order and
 ships each line's remaining units (`quantity - shipped - cancelled`) with ref
@@ -181,7 +183,8 @@ import { site } from './seller360-site.js';
 console.log(await site.recover()); // { stock: 3, prices: 0, commands: 1 }
 ```
 
-It pages stock notices after the last `notice_id`, reads **all** pending price
+It pages stock notices after `last_notice` (moving it after each applied
+notice), reads **all** pending price
 pages before acknowledging any (the pending list shrinks with each
 acknowledgement), and runs pending order commands.
 
@@ -223,8 +226,14 @@ rounded down) for prices you receive.
 The helper keeps a little state: the applied version of each row
 (`stock:<row>`, `price:<row>`), `last_notice`, and handled webhook ids
 (`event:<id>`). `MemoryStore` is for tests; `FileStore(dir)` keeps one JSON file
-and uses exclusive lock files (stale after 30 s), and both remember the last
-1000 event ids.
+written through a temporary file and a rename, and uses exclusive lock files:
+the holder touches its lock file every 10 s while `fn` runs, and a lock file
+not touched for 10 minutes (`staleAfter`) is treated as left by a dead process
+and removed. Both remember the last 1000 event ids.
+
+A store's `lock` must allow a different key to be locked inside it: the
+webhook lock `event:<id>` holds `stock:<row>`, `price:<row>` or
+`command:<id>` inside it.
 
 In production, put the state in your shop's database. A store is any object
 with these methods (sync or async):
@@ -240,7 +249,9 @@ const store = {
 ```
 
 A PostgreSQL version with advisory locks is in
-[`examples/custom-store.js`](examples/custom-store.js). On MySQL use
+[`examples/custom-store.js`](examples/custom-store.js) (a nested lock takes a
+second pool connection, so keep the pool larger than the number of webhook
+requests handled at once). On MySQL use
 `SELECT ... FOR UPDATE` inside a transaction; on SQLite `BEGIN IMMEDIATE`.
 
 ## Testing your integration
