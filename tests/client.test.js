@@ -80,6 +80,22 @@ test('backoff jitter stays within 250 ms', async () => {
   assert.ok(sleeps[0] >= 500 && sleeps[0] < 750);
 });
 
+test('409 idempotency_in_progress waits Retry-After and repeats the same key; a plain 409 is not retried', async () => {
+  const t = queue(
+    fail(409, 'idempotency_in_progress', 'در حال انجام', {}, { 'Retry-After': '2' }),
+    ok({ applied: true, current_version: 3 }),
+  );
+  const { client, sleeps } = makeClient(t);
+  assert.deepEqual(await client.ackStock('1201', 3), { applied: true, current_version: 3 });
+  assert.deepEqual(sleeps, [2000]);
+  assert.equal(new Set(t.requests.map((r) => r.headers['Idempotency-Key'])).size, 1);
+
+  const plain = queue(fail(409, 'key_reused', 'تکراری'));
+  const { client: c2, sleeps: s2 } = makeClient(plain);
+  await assert.rejects(c2.ackStock('1201', 3), (err) => err.code === 'key_reused');
+  assert.deepEqual(s2, []);
+});
+
 test('429 honours Retry-After (capped at 60 s) and ends in RateLimitError', async () => {
   const t = queue(
     fail(429, 'rate_limited', 'محدودیت', {}, { 'retry-after': '7' }),

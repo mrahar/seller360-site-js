@@ -158,8 +158,11 @@ export class Client {
         await this._sleep(this._backoff(attempt));
         continue;
       }
-      if (RETRY_STATUSES.has(res.status) && !last) {
-        const wait = res.status === 429 ? parseRetryAfter(header(res.headers, 'retry-after')) : null;
+      // A 409 with Retry-After is «idempotency_in_progress»: the same key is still running.
+      const busy = res.status === 409 && header(res.headers, 'retry-after') != null;
+      if ((RETRY_STATUSES.has(res.status) || busy) && !last) {
+        const wait =
+          res.status === 429 || busy ? parseRetryAfter(header(res.headers, 'retry-after')) : null;
         await this._sleep(wait === null ? this._backoff(attempt) : Math.min(wait, RETRY_AFTER_CAP) * 1000);
         continue;
       }

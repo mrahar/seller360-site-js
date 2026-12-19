@@ -38,14 +38,14 @@ function makeSite(routes, callbacks = {}, options = {}) {
 
 // --- syncRows / available -------------------------------------------------------------
 
-test('syncRows chunks 1201 rows into 500/500/201 and sums counts', async () => {
+test('syncRows chunks 1201 rows into 500/500/201, sums written, keeps the last site counts', async () => {
   const { site, transport } = makeSite({
     'PUT /v1/site/rows': (req) => ok({ written: req.json.rows.length, paired: 1, conflict: 0, unpaired: 2, suggested: 3 }),
   });
   function* rows() { for (let i = 0; i < 1201; i += 1) yield { id: String(i) }; }
   const total = await site.syncRows(rows());
   assert.deepEqual(transport.to('PUT', '/v1/site/rows').map((r) => r.json.rows.length), [500, 500, 201]);
-  assert.deepEqual(total, { written: 1201, paired: 3, conflict: 0, unpaired: 6, suggested: 9 });
+  assert.deepEqual(total, { written: 1201, paired: 1, conflict: 0, unpaired: 2, suggested: 3 });
 });
 
 test('available maps rows to int or null, and caches with a TTL', async () => {

@@ -88,15 +88,21 @@ export class Site {
   // --- Rows and availability ----------------------------------------------------------
 
   /**
-   * Register or update rows in chunks of 500; returns the summed counts.
+   * Register or update rows in chunks of 500; returns `written` summed and the
+   * other counts of the whole site from the last answer.
    * @param {Iterable<object>|AsyncIterable<object>} rows
    * @returns {Promise<{written: number, paired: number, conflict: number, unpaired: number, suggested: number}>}
    */
   async syncRows(rows) {
+    // `written` counts this call's rows; the other counts are the whole site's
+    // after each call, so the last answer's are kept, never summed.
     const total = Object.fromEntries(ROW_COUNTS.map((k) => [k, 0]));
     for await (const batch of chunks(rows, ROWS_CHUNK)) {
       const answer = await this.client.putRows(batch);
-      for (const k of ROW_COUNTS) total[k] += Number(answer?.[k] ?? 0);
+      for (const k of ROW_COUNTS) {
+        const value = Number(answer?.[k] ?? 0);
+        total[k] = k === 'written' ? total[k] + value : value;
+      }
     }
     return total;
   }

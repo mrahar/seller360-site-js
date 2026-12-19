@@ -106,7 +106,7 @@ export const site = new Site(client, store, {
 
 | Method | What it does |
 |---|---|
-| `syncRows(rows)` | Registers rows (any iterable) in chunks of 500; returns summed `{written, paired, conflict, unpaired, suggested}`. |
+| `syncRows(rows)` | Registers rows (any iterable) in chunks of 500; returns `{written, paired, conflict, unpaired, suggested}`: `written` summed over the calls, the other four for the whole site after the last call. |
 | `available(rows)` | `Map` of row → sellable units, `null` when unknown, unpaired or independent. Optional cache: `availabilityTtl` seconds. |
 | `holdCheckout(cart, lines)` / `holdCart(cart, lines)` | Holds units; throws `ShortError` with each line. In observe mode the answer has `observe: true`. |
 | `confirm(cart, order, lines, amounts)` | Records the payment with key `confirm-<order>`, so a doubled payment callback never confirms twice. |
