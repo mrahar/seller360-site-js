@@ -1,0 +1,44 @@
+{
+  "name": "seller360",
+  "version": "0.1.0",
+  "description": "Seller 360 site channel SDK for Node.js: stock, holds, orders, prices, order commands and signed webhooks (server-side only).",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/",
+    "index.d.ts",
+    "spec/site.yaml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "seller360",
+    "digikala",
+    "ecommerce",
+    "inventory",
+    "webhook",
+    "sdk"
+  ],
+  "homepage": "https://docs.seller360.ir/site/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mrahar/seller360-js.git"
+  },
+  "license": "MIT",
+  "sideEffects": false
+}
