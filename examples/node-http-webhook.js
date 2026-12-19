@@ -16,7 +16,7 @@ createServer((req, res) => {
   req.on('data', (part) => parts.push(part));
   req.on('end', async () => {
     try {
-      await site.handleWebhook(Buffer.concat(parts), req.headers['s360-signature'], process.env.SELLER360_WEBHOOK_SECRET);
+      await site.handleWebhook(Buffer.concat(parts), req.headers['s360-signature'], process.env.S360_WEBHOOK_SECRET);
       res.writeHead(200).end();
     } catch (err) {
       res.writeHead(err instanceof SignatureError ? 400 : 500).end();

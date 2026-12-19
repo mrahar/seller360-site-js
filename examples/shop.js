@@ -16,7 +16,7 @@ const shop = {
   async notifySeller(text) { console.log(text); },
 };
 
-export const client = new Client(process.env.SELLER360_SITE_KEY);
+export const client = new Client(process.env.S360_SITE_KEY);
 
 // Keep state outside the web root. Use your own Store on the shop database in production.
 export const store = new FileStore(process.env.SELLER360_STATE_DIR ?? './.seller360');

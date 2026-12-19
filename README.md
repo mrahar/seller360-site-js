@@ -32,7 +32,7 @@ npm install github:mrahar/seller360-js
 ```js
 import { Client } from 'seller360';
 
-const client = new Client(process.env.SELLER360_SITE_KEY);
+const client = new Client(process.env.S360_SITE_KEY);
 
 const me = await client.me();
 console.log(me.name, me.observe ? '(observe mode)' : '');
@@ -56,7 +56,9 @@ Every method of the API is on `Client` (one per operation of `spec/site.yaml`):
   random key is generated once and reused on every retry of that call.
 - **Retries.** Network errors, timeouts and HTTP 429/502/503/504 are retried up
   to `maxRetries` times (0.5 s, 1 s, 2 s plus up to 250 ms jitter). On 429 it
-  waits `Retry-After` (at most 60 s). Other 4xx are never retried.
+  waits `Retry-After` (at most 60 s). A 409 with `Retry-After`
+  (`idempotency_in_progress`: the same key is still running) waits and repeats
+  the same key. Other 4xx are never retried.
 - **Errors.** `ApiError` (`code`, `message` — the Persian message as sent —,
   `status`, `requestId`, `context`, `detail`) with subclasses
   `AuthenticationError` (401/403), `RateLimitError` (`retryAfter`) and
@@ -70,7 +72,7 @@ Every method of the API is on `Client` (one per operation of `spec/site.yaml`):
 ```js
 import { Client, FileStore, Refusal, Site, toSiteCurrency } from 'seller360';
 
-const client = new Client(process.env.SELLER360_SITE_KEY);
+const client = new Client(process.env.S360_SITE_KEY);
 const store = new FileStore('/var/lib/myshop/seller360'); // outside the web root
 
 export const site = new Site(client, store, {
@@ -151,7 +153,7 @@ const app = express();
 
 app.post('/seller360/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   try {
-    await site.handleWebhook(req.body, req.get('S360-Signature'), process.env.SELLER360_WEBHOOK_SECRET);
+    await site.handleWebhook(req.body, req.get('S360-Signature'), process.env.S360_WEBHOOK_SECRET);
     res.sendStatus(200);
   } catch (err) {
     if (err instanceof SignatureError) return res.sendStatus(400);
