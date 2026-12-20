@@ -7,8 +7,8 @@ import { Client, OPERATIONS } from '../src/index.js';
 const yaml = readFileSync(new URL('../spec/site.yaml', import.meta.url), 'utf8');
 const operationIds = [...yaml.matchAll(/^\s*operationId:\s*['"]?([A-Za-z0-9_]+)['"]?\s*$/gm)].map((m) => m[1]);
 
-test('spec/site.yaml has the 21 operations', () => {
-  assert.equal(operationIds.length, 21);
+test('spec/site.yaml has the 23 operations', () => {
+  assert.equal(operationIds.length, 23);
 });
 
 test('every operationId is mapped and every mapped method exists', () => {

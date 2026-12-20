@@ -4,6 +4,24 @@ All notable changes to this library are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Product content requests (`send_content`): `client.listProductCommands()`
+  and `client.postProductCommandResult()` for the new contract operations
+  `listSiteProductCommands` and `postSiteProductCommandResult`, with types in
+  `index.d.ts` (`ProductCommandRow`, `SiteProductContent`,
+  `SiteVariantContent`, `SiteDimensions`).
+- `Site` callback `onProductContent(rows)` and `site.runProductCommand()`:
+  under `lock("product_command:<id>")` it posts `done` (key
+  `pcmd-result-<id>`) or, on `Refusal`, `refused` (key `pcmd-refused-<id>`);
+  `command_closed` counts as success.
+- `ContentLimitError`, thrown before sending an answer over 100 products or
+  500 variants (the API does not allow splitting one).
+- `recover()` answers pending product commands (there is no webhook for them)
+  and reports `productCommands` in its counts.
+- `declare()` accepts `content`; `spec/site.yaml` updated to the new contract.
+
 ## [0.1.1] - 2026-12-19
 
 ### Fixed

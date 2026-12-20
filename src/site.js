@@ -1,12 +1,12 @@
 /**
  * Layer 3: the integration helper. Wire a few callbacks to your shop and the
- * helper handles chunking, versions, acknowledgements, webhooks, recovery and
- * order commands.
+ * helper handles chunking, versions, acknowledgements, webhooks, recovery,
+ * order commands and product content requests.
  *
  * @module seller360-site/site
  */
 
-import { ApiError, Refusal } from './errors.js';
+import { ApiError, ContentLimitError, Refusal } from './errors.js';
 import { verifySignature, DEFAULT_TOLERANCE } from './signature.js';
 
 const ROWS_CHUNK = 500;
@@ -14,6 +14,9 @@ const HISTORY_ORDERS = 50;
 const HISTORY_LINES = 500;
 const NOTICES_PAGE = 200;
 const PRICES_PAGE = 500;
+const CONTENT_PRODUCTS = 100;
+const CONTENT_VARIANTS = 500;
+const SEND_CONTENT = 'send_content';
 const ROW_COUNTS = ['written', 'paired', 'conflict', 'unpaired', 'suggested'];
 
 /**
@@ -38,6 +41,32 @@ async function* chunks(items, size) {
 /** @param {unknown} err @param {string} code */
 const isCode = (err, code) => err instanceof ApiError && err.code === code;
 
+/** Whether a product command asks for content (`send_content`, also when `action` is absent). */
+const isSendContent = (command) => (command?.action ?? SEND_CONTENT) === SEND_CONTENT;
+
+/**
+ * Throw `ContentLimitError` when products are over 100 or variants over 500.
+ * @param {object[]} products
+ */
+function checkContentLimits(products) {
+  const variants = products.reduce((sum, p) => sum + (Array.isArray(p?.variants) ? p.variants.length : 0), 0);
+  const advice = 'The API does not allow splitting it: refuse the request or send fewer products.';
+  if (products.length > CONTENT_PRODUCTS) {
+    throw new ContentLimitError(
+      `A product content answer holds at most ${CONTENT_PRODUCTS} products; this one has ${products.length}. ${advice}`,
+      products.length,
+      variants,
+    );
+  }
+  if (variants > CONTENT_VARIANTS) {
+    throw new ContentLimitError(
+      `A product content answer holds at most ${CONTENT_VARIANTS} variants; this one has ${variants}. ${advice}`,
+      products.length,
+      variants,
+    );
+  }
+}
+
 /**
  * @typedef {object} SiteCallbacks
  * @property {(row: string, quantity: number, version: number) => unknown} onStock
@@ -48,6 +77,11 @@ const isCode = (err, code) => err instanceof ApiError && err.code === code;
  *   Change the order's status in the shop. Return for done; throw `Refusal(reason)` to refuse.
  * @property {(event: {order: string, lines: Array<{row: string, quantity: number, short: boolean}>}, envelope: object) => unknown} [onOrderShort]
  *   Notify the seller or buyer of a stock shortfall.
+ * @property {(rows: string[]) => object[]|Promise<object[]>} [onProductContent]
+ *   Return the content of the products of `rows` (`SiteProductContent` objects:
+ *   `group`, `title`, `description`, `brand`, `categories`, `images`,
+ *   `attributes`, `weight`, `dimensions`, `url`, `variants`); throw
+ *   `Refusal(reason)` to refuse. Declare `content` to receive requests.
  */
 
 /**
@@ -395,16 +429,65 @@ export class Site {
     }
   }
 
+  // --- Product commands ---------------------------------------------------------------
+
+  /**
+   * Answer one product command (an item of `client.listProductCommands()`).
+   *
+   * Under `store.lock("product_command:<command>")`, calls `onProductContent`
+   * with the command's `rows` and posts `done` with the returned products (key
+   * `pcmd-result-<command>`); a `Refusal` posts `refused` with its reason (key
+   * `pcmd-refused-<command>`). Before sending, only the hard limits are
+   * checked: more than 100 products or 500 variants throws `ContentLimitError`
+   * and nothing is sent (the API does not allow splitting an answer). A
+   * `command_closed` answer counts as success.
+   *
+   * There are no product command webhooks: `recover()` polls for them.
+   * @param {{command: string, action?: string, rows: string[]}} data
+   * @returns {Promise<object|null>} The server's command row (with `outcome`
+   *   after `done`), or `null` when the command was already closed, without an
+   *   `onProductContent` callback, or for an action other than `send_content`.
+   */
+  async runProductCommand(data) {
+    if (typeof this.callbacks.onProductContent !== 'function' || !isSendContent(data)) return null;
+    const command = String(data.command);
+    const rows = (data.rows ?? []).map(String);
+    return this._locked(`product_command:${command}`, async () => {
+      let products;
+      try {
+        products = await this.callbacks.onProductContent([...rows]);
+      } catch (err) {
+        if (!(err instanceof Refusal)) throw err;
+        return this._productResult(command, 'refused', err.reason, `pcmd-refused-${command}`);
+      }
+      const list = Array.isArray(products) ? [...products] : [];
+      checkContentLimits(list);
+      return this._productResult(command, 'done', list, `pcmd-result-${command}`);
+    });
+  }
+
+  /** @private Post a product command answer; `command_closed` is success (`null`). */
+  async _productResult(command, status, productsOrReason, key) {
+    try {
+      return await this.client.postProductCommandResult(command, status, productsOrReason, key);
+    } catch (err) {
+      if (!isCode(err, 'command_closed')) throw err;
+      return null;
+    }
+  }
+
   // --- Recovery and history -----------------------------------------------------------
 
   /**
    * Catch up on anything a missed webhook did not deliver (run it every few minutes).
    * Stock notices are read after `last_notice`, which moves to each notice's
-   * id once it is applied (only here, never from a webhook).
-   * @returns {Promise<{stock: number, prices: number, commands: number}>}
+   * id once it is applied (only here, never from a webhook). With
+   * `onProductContent`, pending product commands are answered too (they have
+   * no webhook; this is how they arrive).
+   * @returns {Promise<{stock: number, prices: number, commands: number, productCommands: number}>}
    */
   async recover() {
-    const counts = { stock: 0, prices: 0, commands: 0 };
+    const counts = { stock: 0, prices: 0, commands: 0, productCommands: 0 };
     let after = (await this.store.get('last_notice')) ?? 0;
     for (;;) {
       const page = await this.client.listStockNotices(after, NOTICES_PAGE);
@@ -436,6 +519,13 @@ export class Site {
       for (const cmd of (await this.client.listOrderCommands()) ?? []) {
         await this.runCommand(cmd);
         counts.commands += 1;
+      }
+    }
+    if (typeof this.callbacks.onProductContent === 'function') {
+      for (const cmd of (await this.client.listProductCommands('pending')) ?? []) {
+        if ((cmd?.state ?? 'pending') !== 'pending' || !isSendContent(cmd)) continue;
+        await this.runProductCommand(cmd);
+        counts.productCommands += 1;
       }
     }
     return counts;

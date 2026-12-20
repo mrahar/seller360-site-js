@@ -37,7 +37,7 @@ const client = new Client(process.env.S360_SITE_KEY);
 const me = await client.me();
 console.log(me.name, me.observe ? '(observe mode)' : '');
 
-await client.declare(['price', 'order_command'], 'IRT');
+await client.declare(['price', 'order_command', 'content'], 'IRT');
 ```
 
 Options: `new Client(key, { baseUrl, timeout: 15, maxRetries: 3, transport })`.
@@ -46,7 +46,8 @@ Every method of the API is on `Client` (one per operation of `spec/site.yaml`):
 `me`, `declare`, `listRows`, `putRows`, `availabilityRaw`, `getCart`, `holdRaw`,
 `release`, `confirmRaw`, `getOrder`, `shipRaw`, `returnRaw`, `cancelRaw`,
 `listStockNotices`, `ackStock`, `disconnect`, `listPrices`, `ackPrice`,
-`putOrderHistory`, `listOrderCommands`, `postCommandResult`, and the low-level
+`putOrderHistory`, `listOrderCommands`, `postCommandResult`,
+`listProductCommands`, `postProductCommandResult`, and the low-level
 `request(method, path, query, body, idempotencyKey)`.
 
 ### What the client does for you
@@ -63,7 +64,8 @@ Every method of the API is on `Client` (one per operation of `spec/site.yaml`):
   `status`, `requestId`, `context`, `detail`) with subclasses
   `AuthenticationError` (401/403), `RateLimitError` (`retryAfter`) and
   `ShortError` (`lines`). Network or non-JSON failures after retries throw
-  `TransportError` (alias `ConnectionError`).
+  `TransportError` (alias `ConnectionError`). A product content answer over
+  the API's limits throws `ContentLimitError` before anything is sent.
 - **Lists.** `listStockNotices` returns `{data, hasMore}`; `listPrices` and
   `listRows` return `{data, pager}`.
 
@@ -103,6 +105,11 @@ export const site = new Site(client, store, {
   async onOrderShort({ order, lines }) {
     await notifySeller(order, lines);
   },
+
+  // Optional: product content requests from the panel (see below).
+  async onProductContent(rows) {
+    return productContent(rows);
+  },
 }, { availabilityTtl: 0 });
 ```
 
@@ -117,7 +124,8 @@ export const site = new Site(client, store, {
 | `handleWebhook(rawBody, signature, secret)` | Verifies, then under `store.lock("event:<id>")` skips a duplicate, dispatches and marks the id seen (only after success), so two deliveries at once dispatch once. |
 | `applyStock(notice)` / `applyPrice(data)` | Apply a newer version under a lock, then acknowledge. |
 | `runCommand(command)` | Under `store.lock("command:<id>")`: runs `onOrderCommand` once (stores `command_done:<id>`), reports the units, posts the result. |
-| `recover()` | Catches up on everything missed; returns `{stock, prices, commands}`. |
+| `runProductCommand(command)` | Under `store.lock("product_command:<id>")`: calls `onProductContent` with the rows, checks the limits (100 products, 500 variants), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
+| `recover()` | Catches up on everything missed and answers pending product commands; returns `{stock, prices, commands, productCommands}`. |
 | `pushOrderHistory(orders)` | Imports past orders in chunks of ≤ 50 orders and ≤ 500 lines. |
 
 **Stock and prices are versioned.** `applyStock` calls `onStock` only when the
@@ -180,13 +188,54 @@ Webhooks can be missed (deploys, outages). Run `recover()` every few minutes:
 // recover.js — */5 * * * * node /srv/shop/recover.js
 import { site } from './seller360-site.js';
 
-console.log(await site.recover()); // { stock: 3, prices: 0, commands: 1 }
+console.log(await site.recover()); // { stock: 3, prices: 0, commands: 1, productCommands: 0 }
 ```
 
 It pages stock notices after `last_notice` (moving it after each applied
 notice), reads **all** pending price
 pages before acknowledging any (the pending list shrinks with each
-acknowledgement), and runs pending order commands.
+acknowledgement), runs pending order commands, and (with `onProductContent`)
+answers pending product commands.
+
+## Product content requests
+
+In the panel the seller can ask for the full content of some of the site's
+products («درخواست دریافت اطلاعات»). Declare `content` to receive these
+requests. There is no webhook for them: `recover()` polls
+`GET /v1/site/product-commands` and answers each pending one, so the cron
+above is all you need.
+
+```js
+const site = new Site(client, store, {
+  onStock,
+  async onProductContent(rows) {
+    // rows: the requested row ids. Return one object per product.
+    if (!(await catalogueAvailable())) {
+      throw new Refusal('اطلاعات کالاها در حال حاضر در دسترس نیست.');
+    }
+    return [
+      // A simple product: `group` is the row's own id; no variants.
+      { group: '77', title: 'چسب برق', brand: 'برند نمونه',
+        images: ['https://shop.example.ir/77.jpg'], weight: 40,
+        url: 'https://shop.example.ir/product/77' },
+      // A variable product: `group` is the product id, each variant a row.
+      { group: '120', title: 'کلید کولر', categories: [['لوازم برقی', 'کلید و پریز']],
+        dimensions: { length: 12, width: 8, height: 4 },
+        variants: [
+          { id: '1201', title: 'کلید کولر سفید', sku: 'PE1', attributes: { رنگ: 'سفید' } },
+          { id: '1202', title: 'کلید کولر مشکی', sku: 'PE2', attributes: { رنگ: 'مشکی' } },
+        ] },
+    ];
+  },
+});
+await client.declare(['price', 'order_command', 'content']);
+```
+
+One answer holds at most 100 products and 500 variants (and 30 images per
+product), and the API does not allow splitting it: over the limits,
+`runProductCommand()` throws `ContentLimitError` before sending anything;
+refuse such a request instead. The answer's `outcome` lists the rows
+`collected`, the rows `missing`, and the fields `dropped` per row.
 
 ## Checkout: hold and confirm
 

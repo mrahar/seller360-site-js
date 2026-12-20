@@ -98,7 +98,29 @@ export const ConnectionError = TransportError;
 export class SignatureError extends Seller360Error {}
 
 /**
- * Throw this from `onOrderCommand` to refuse a Shipped or Cancel command.
+ * A product content answer is over the API's limits (100 products and 500
+ * variants per answer). Thrown before anything is sent. The API does not
+ * allow splitting one answer into several calls: refuse the request
+ * (`Refusal`) or answer with fewer products.
+ */
+export class ContentLimitError extends Seller360Error {
+  /**
+   * @param {string} message
+   * @param {number} products Products in the answer.
+   * @param {number} variants Variants in the answer, summed over the products.
+   */
+  constructor(message, products, variants) {
+    super(message);
+    /** @type {number} */
+    this.products = products;
+    /** @type {number} */
+    this.variants = variants;
+  }
+}
+
+/**
+ * Throw this from `onOrderCommand` to refuse a Shipped or Cancel command, or
+ * from `onProductContent` to refuse a product content request.
  *
  * The reason is shown to the seller in the panel: write a formal Persian
  * sentence of at most 300 characters.

@@ -84,15 +84,31 @@ export type ConnectionError = TransportError;
 /** A webhook signature is missing, malformed, wrong or too old. */
 export class SignatureError extends Seller360Error {}
 
-/** Throw from `onOrderCommand` to refuse a command (formal Persian, ≤ 300 characters). */
+/**
+ * Throw from `onOrderCommand` or `onProductContent` to refuse a command or a
+ * product content request (formal Persian, ≤ 300 characters).
+ */
 export class Refusal extends Seller360Error {
   constructor(reason: string);
   reason: string;
 }
 
+/**
+ * A product content answer is over 100 products or 500 variants; thrown
+ * before anything is sent (the API does not allow splitting an answer).
+ */
+export class ContentLimitError extends Seller360Error {
+  constructor(message: string, products: number, variants: number);
+  /** Products in the answer. */
+  products: number;
+  /** Variants in the answer, summed over the products. */
+  variants: number;
+}
+
 // --- API shapes (from spec/site.yaml) ----------------------------------------------------
 
-export type Accept = 'price' | 'order_command';
+/** `content`: the site answers product content requests (`GET /v1/site/product-commands`). */
+export type Accept = 'price' | 'order_command' | 'content';
 export type ShopCurrency = 'IRR' | 'IRT' | 'IRHR' | 'IRHT';
 
 export interface Pager {
@@ -311,6 +327,72 @@ export interface OrderCommandRow extends OrderCommand {
   created_at: string;
 }
 
+/** A product command (`SiteProductCommandRow`). Today the only action is `send_content`. */
+export interface ProductCommandRow {
+  /** The command ID, prefixed `pcmd_`. */
+  command: string;
+  action: 'send_content';
+  /** The IDs of the rows whose content is requested. */
+  rows: string[];
+  state: 'pending' | 'done' | 'refused' | 'expired';
+  reason: string | null;
+  /** The result of a `done` answer. */
+  outcome: {
+    collected: string[];
+    missing: string[];
+    /** Row ID → the names of the fields whose values were dropped. */
+    dropped: Record<string, string[]>;
+  } | null;
+  created_at: string;
+}
+
+/** The package size in centimetres; all three are required. */
+export interface SiteDimensions {
+  length: number;
+  width: number;
+  height: number;
+}
+
+/** One variant of a product (`SiteVariantContent`). */
+export interface SiteVariantContent {
+  /** The row ID (the same `id` as in `PUT /v1/site/rows`). */
+  id: string;
+  title?: string;
+  sku?: string;
+  barcode?: string;
+  /** The full URL of this variant's picture. */
+  image?: string;
+  /** This variant's own attributes, name → value (for example colour or size). */
+  attributes?: Record<string, string>;
+  /** Grams. */
+  weight?: number;
+  dimensions?: SiteDimensions;
+}
+
+/**
+ * The full content of one product (`SiteProductContent`). Every field except
+ * `group` is optional; for a simple product leave out `variants` or send one
+ * variant whose `id` is the row's own ID.
+ */
+export interface SiteProductContent {
+  /** The product's ID on the site (the rows' `group`; for a simple product, the row's own ID). */
+  group: string;
+  title?: string;
+  description?: string;
+  brand?: string;
+  /** Category paths, each from the top category down; the first path is used. */
+  categories?: string[][];
+  /** Full URLs (at most 30); the first is the main picture. */
+  images?: string[];
+  attributes?: Record<string, string>;
+  /** Grams. */
+  weight?: number;
+  dimensions?: SiteDimensions;
+  /** The product's page on the site. */
+  url?: string;
+  variants?: SiteVariantContent[];
+}
+
 export interface OrderShortEvent {
   order: string;
   lines: Array<{ row: string; quantity: number; short: boolean }>;
@@ -423,6 +505,11 @@ export class Client {
   putOrderHistory(orders: PastOrder[], key?: string): Promise<PastOrdersWritten>;
   listOrderCommands(state?: 'pending'): Promise<OrderCommandRow[]>;
   postCommandResult(command: string, status: 'done' | 'refused', reason?: string | null, key?: string): Promise<OrderCommandRow>;
+  /** Product commands not answered yet; there is no webhook, so poll. */
+  listProductCommands(state?: 'pending'): Promise<ProductCommandRow[]>;
+  /** `done` with the products (≤ 100 products, ≤ 500 variants), or `refused` with the reason. */
+  postProductCommandResult(command: string, status: 'done', products: SiteProductContent[], key?: string): Promise<ProductCommandRow>;
+  postProductCommandResult(command: string, status: 'refused', reason: string, key?: string): Promise<ProductCommandRow>;
 }
 
 // --- Stores ------------------------------------------------------------------------------
@@ -506,6 +593,8 @@ export interface SiteCallbacks {
   /** Return for done; throw `Refusal(reason)` to refuse. */
   onOrderCommand?(command: OrderCommand): MaybePromise<unknown>;
   onOrderShort?(event: OrderShortEvent, envelope: WebhookEvent<OrderShortEvent>): MaybePromise<unknown>;
+  /** Return the content of the products of `rows`; throw `Refusal(reason)` to refuse. */
+  onProductContent?(rows: string[]): MaybePromise<SiteProductContent[]>;
 }
 
 export interface SiteOptions {
@@ -551,6 +640,13 @@ export class Site {
    * `onOrderCommand` returns, so a retry after a failed report does not call it again.
    */
   runCommand(data: OrderCommand): Promise<'done' | 'refused' | null>;
-  recover(): Promise<{ stock: number; prices: number; commands: number }>;
+  /**
+   * Under `store.lock("product_command:<id>")`: calls `onProductContent`, then
+   * posts `done` (key `pcmd-result-<id>`) or, on `Refusal`, `refused` (key
+   * `pcmd-refused-<id>`). Throws `ContentLimitError` before sending when over
+   * 100 products or 500 variants. `null` when closed, skipped or no callback.
+   */
+  runProductCommand(data: { command: string; action?: string; rows: string[] }): Promise<ProductCommandRow | null>;
+  recover(): Promise<{ stock: number; prices: number; commands: number; productCommands: number }>;
   pushOrderHistory(orders: Iterable<PastOrder> | AsyncIterable<PastOrder>): Promise<PastOrdersWritten>;
 }

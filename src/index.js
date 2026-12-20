@@ -2,7 +2,8 @@
  * Seller 360 site channel SDK for Node.js (server-side only).
  *
  * - {@link Client}: the core client and one method per API operation.
- * - {@link Site}: the integration helper (callbacks, webhooks, recovery, commands).
+ * - {@link Site}: the integration helper (callbacks, webhooks, recovery, order and
+ *   product commands).
  * - Stores, webhook signatures, money conversion and typed errors.
  *
  * @module seller360
@@ -30,4 +31,5 @@ export {
   ConnectionError,
   SignatureError,
   Refusal,
+  ContentLimitError,
 } from './errors.js';

@@ -262,7 +262,7 @@ test('recover: stock pages until hasMore is false; prices read all pages, then a
   }, { onPrice: () => {}, onOrderCommand: () => {} });
 
   const counts = await site.recover();
-  assert.deepEqual(counts, { stock: 3, prices: 3, commands: 1 });
+  assert.deepEqual(counts, { stock: 3, prices: 3, commands: 1, productCommands: 0 });
   assert.deepEqual(transport.to('GET', '/v1/site/stock-notices').map((r) => r.query), [{ after: '0', limit: '200' }, { after: '2', limit: '200' }]);
   assert.deepEqual(calls.stock, [['a', 1, 1], ['b', 2, 1], ['a', 5, 2]]);
   assert.equal(await store.get('last_notice'), 3);
@@ -273,7 +273,7 @@ test('recover: stock pages until hasMore is false; prices read all pages, then a
 
 test('recover skips prices and commands without their callbacks', async () => {
   const { site, transport } = makeSite({ 'GET /v1/site/stock-notices': () => ok([], { has_more: false }) });
-  assert.deepEqual(await site.recover(), { stock: 0, prices: 0, commands: 0 });
+  assert.deepEqual(await site.recover(), { stock: 0, prices: 0, commands: 0, productCommands: 0 });
   assert.deepEqual(transport.requests.map((r) => r.path), ['/v1/site/stock-notices']);
 });
 
