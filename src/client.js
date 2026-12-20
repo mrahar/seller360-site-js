@@ -232,8 +232,9 @@ export class Client {
 
   /**
    * `PUT /v1/site/me` (putSiteMe): declare what the site applies: `price`,
-   * `order_command` and/or `content` (the site answers product content requests).
-   * @param {Array<'price'|'order_command'|'content'>} accepts
+   * `order_command`, `content` (the site answers product content requests)
+   * and/or `product_command` (it makes draft products on request).
+   * @param {Array<'price'|'order_command'|'content'|'product_command'>} accepts
    * @param {string} [currency] IRR, IRT, IRHR or IRHT; omit to keep, `''` to clear.
    * @param {string} [key] Idempotency key.
    */
@@ -446,9 +447,12 @@ export class Client {
 
   /**
    * `GET /v1/site/product-commands` (listSiteProductCommands): product commands
-   * not answered yet. Today the only action is `send_content`, the full content
-   * of the products of the command's `rows`. Only a site that declared
-   * `content` receives them; there is no webhook, so poll (see `Site.recover()`).
+   * not answered yet, oldest first. Two actions: `send_content` (the full
+   * content of the products of the command's `rows`; for a site that declared
+   * `content`) and `create_product` (make one draft product from `payload`;
+   * for a site that declared `product_command`, only while observe mode is off
+   * and editing the site from Seller 360 is on). There is no webhook, so poll
+   * (see `Site.recover()`).
    * @param {'pending'} [state]
    */
   listProductCommands(state) {
@@ -457,21 +461,31 @@ export class Client {
 
   /**
    * `POST /v1/site/product-commands/{command}/result` (postSiteProductCommandResult).
-   * With `done`, pass the products' content (`SiteProductContent`: `group`,
-   * `title`, `description`, `brand`, `categories`, `images`, `attributes`,
-   * `weight`, `dimensions`, `url`, `variants`); at most 100 products and 500
-   * variants. With `refused`, pass the formal Persian reason. Sending the same
-   * answer again with the same key returns the same result.
+   * For `send_content` with `done`, pass the products' content
+   * (`SiteProductContent`: `group`, `title`, `description`, `brand`,
+   * `categories`, `images`, `attributes`, `weight`, `dimensions`, `url`,
+   * `variants`); at most 100 products and 500 variants. For `create_product`
+   * with `done`, pass the answer object `{product: {group, url}, rows: [{key,
+   * id}]}` (the made product and the row made for each variant `key`). With
+   * `refused`, pass the formal Persian reason. Sending the same answer again
+   * with the same key returns the same result.
    * @param {string} command
    * @param {'done'|'refused'} status
-   * @param {object[]|string} [productsOrReason] Products for `done`, the reason for `refused`.
+   * @param {object[]|{product?: object, rows?: object[]}|string} [answer]
+   *   Products (`send_content`) or `{product, rows}` (`create_product`) for
+   *   `done`, the reason for `refused`.
    * @param {string} [key] Idempotency key.
-   * @returns {Promise<object>} The command row, with `outcome` (`collected`, `missing`, `dropped`).
+   * @returns {Promise<object>} The command row, with `outcome` (`collected`,
+   *   `missing`, `dropped`; for `create_product`: `paired`, `held`, `product`).
    */
-  postProductCommandResult(command, status, productsOrReason, key) {
+  postProductCommandResult(command, status, answer, key) {
     const body = { status };
-    if (typeof productsOrReason === 'string') body.reason = productsOrReason;
-    else if (Array.isArray(productsOrReason)) body.products = [...productsOrReason];
+    if (typeof answer === 'string') body.reason = answer;
+    else if (Array.isArray(answer)) body.products = [...answer];
+    else if (answer && typeof answer === 'object') {
+      if (answer.product !== undefined) body.product = answer.product;
+      if (answer.rows !== undefined) body.rows = [...answer.rows];
+    }
     return this.request('POST', `/v1/site/product-commands/${seg(command)}/result`, null, body, key);
   }
 }

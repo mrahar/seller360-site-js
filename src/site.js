@@ -1,7 +1,7 @@
 /**
  * Layer 3: the integration helper. Wire a few callbacks to your shop and the
  * helper handles chunking, versions, acknowledgements, webhooks, recovery,
- * order commands and product content requests.
+ * order commands, product content requests and draft products made on request.
  *
  * @module seller360-site/site
  */
@@ -17,6 +17,7 @@ const PRICES_PAGE = 500;
 const CONTENT_PRODUCTS = 100;
 const CONTENT_VARIANTS = 500;
 const SEND_CONTENT = 'send_content';
+const CREATE_PRODUCT = 'create_product';
 const ROW_COUNTS = ['written', 'paired', 'conflict', 'unpaired', 'suggested'];
 
 /**
@@ -41,8 +42,25 @@ async function* chunks(items, size) {
 /** @param {unknown} err @param {string} code */
 const isCode = (err, code) => err instanceof ApiError && err.code === code;
 
-/** Whether a product command asks for content (`send_content`, also when `action` is absent). */
-const isSendContent = (command) => (command?.action ?? SEND_CONTENT) === SEND_CONTENT;
+/** A product command's action (`send_content` when `action` is absent). */
+const actionOf = (command) => command?.action ?? SEND_CONTENT;
+
+/**
+ * Normalise what `onCreateProduct` returned into the `done` answer body
+ * `{product: {group, url?}, rows: [{key, id}]}`, with IDs as strings.
+ * @param {unknown} made
+ * @returns {{product: {group: string, url?: string}, rows: Array<{key: string, id: string}>}}
+ */
+function createdAnswer(made) {
+  const group = made?.product?.group;
+  if (group === undefined || group === null || group === '') {
+    throw new TypeError('onCreateProduct must return {product: {group, url}, rows: [{key, id}]}; product.group is missing.');
+  }
+  const product = { group: String(group) };
+  if (made.product.url !== undefined && made.product.url !== null) product.url = String(made.product.url);
+  const rows = (Array.isArray(made.rows) ? made.rows : []).map((r) => ({ key: String(r.key), id: String(r.id) }));
+  return { product, rows };
+}
 
 /**
  * Throw `ContentLimitError` when products are over 100 or variants over 500.
@@ -83,6 +101,16 @@ function checkContentLimits(products) {
  *   `group`, `title`, `description`, `brand`, `categories`, `images`,
  *   `attributes`, `weight`, `dimensions`, `url`, `variants`); throw
  *   `Refusal(reason)` to refuse. Declare `content` to receive requests.
+ * @property {(payload: {product: object, variants: object[]}, command: string) => {product: {group: string|number, url?: string}, rows: Array<{key: string, id: string|number}>}|Promise<object>} [onCreateProduct]
+ *   Make one draft product from `payload` (`product`: title, description,
+ *   brand, categories, images, status `draft`; `variants`: key, title, sku,
+ *   barcode, attributes, image, weight, dimensions, regular_price in rials or
+ *   null) and return `{product: {group, url}, rows: [{key, id}]}`: the made
+ *   product and the row made for each variant `key`. Throw `Refusal(reason)`
+ *   to refuse. **Must be idempotent per `command`**: keep the command ID on
+ *   what you make and, when a product was already made for it, return that
+ *   product instead of making another. Declare `product_command` to receive
+ *   requests.
  */
 
 /**
@@ -433,24 +461,50 @@ export class Site {
   // --- Product commands ---------------------------------------------------------------
 
   /**
-   * Answer one product command (an item of `client.listProductCommands()`).
+   * Answer one product command (an item of `client.listProductCommands()`),
+   * by its `action` (absent = `send_content`). Any other action is skipped.
    *
-   * Under `store.lock("product_command:<command>")`, calls `onProductContent`
-   * with the command's `rows` and posts `done` with the returned products (key
-   * `pcmd-result-<command>`); a `Refusal` posts `refused` with its reason (key
-   * `pcmd-refused-<command>`). Before sending, only the hard limits are
-   * checked: more than 100 products or 500 variants throws `ContentLimitError`
-   * and nothing is sent (the API does not allow splitting an answer). A
-   * `command_closed` answer counts as success.
+   * `send_content`: under `store.lock("product_command:<command>")`, calls
+   * `onProductContent` with the command's `rows` and posts `done` with the
+   * returned products (key `pcmd-result-<command>`); a `Refusal` posts
+   * `refused` with its reason (key `pcmd-refused-<command>`). Before sending,
+   * only the hard limits are checked: more than 100 products or 500 variants
+   * throws `ContentLimitError` and nothing is sent (the API does not allow
+   * splitting an answer).
    *
-   * There are no product command webhooks: `recover()` polls for them.
-   * @param {{command: string, action?: string, rows: string[]}} data
+   * `create_product`: under the same lock, calls `onCreateProduct(payload,
+   * command)` and posts `done` with the returned `{product, rows}` (key
+   * `pcmd-result-<command>`), or `refused` on a `Refusal` (key
+   * `pcmd-refused-<command>`). The callback must be idempotent per command:
+   * a command read again after a lost answer must return the product already
+   * made for it. A return without `product.group` throws `TypeError` and
+   * nothing is sent.
+   *
+   * A `command_closed` answer counts as success. There are no product command
+   * webhooks: `recover()` polls for them.
+   * @param {{command: string, action?: string, rows?: string[], payload?: object|null}} data
    * @returns {Promise<object|null>} The server's command row (with `outcome`
-   *   after `done`), or `null` when the command was already closed, without an
-   *   `onProductContent` callback, or for an action other than `send_content`.
+   *   after `done`), or `null` when the command was already closed, for an
+   *   unknown action, or without the action's callback.
    */
   async runProductCommand(data) {
-    if (typeof this.callbacks.onProductContent !== 'function' || !isSendContent(data)) return null;
+    const action = actionOf(data);
+    if (action === SEND_CONTENT) return this._sendContent(data);
+    if (action === CREATE_PRODUCT) return this._createProduct(data);
+    return null;
+  }
+
+  /** @private Whether this site answers the command's action (its callback is set). */
+  _answers(data) {
+    const action = actionOf(data);
+    if (action === SEND_CONTENT) return typeof this.callbacks.onProductContent === 'function';
+    if (action === CREATE_PRODUCT) return typeof this.callbacks.onCreateProduct === 'function';
+    return false;
+  }
+
+  /** @private Answer a `send_content` command with `onProductContent`. */
+  async _sendContent(data) {
+    if (typeof this.callbacks.onProductContent !== 'function') return null;
     const command = String(data.command);
     const rows = (data.rows ?? []).map(String);
     return this._locked(`product_command:${command}`, async () => {
@@ -467,10 +521,27 @@ export class Site {
     });
   }
 
+  /** @private Answer a `create_product` command with `onCreateProduct`. */
+  async _createProduct(data) {
+    if (typeof this.callbacks.onCreateProduct !== 'function') return null;
+    const command = String(data.command);
+    const payload = data.payload ?? {};
+    return this._locked(`product_command:${command}`, async () => {
+      let made;
+      try {
+        made = await this.callbacks.onCreateProduct(payload, command);
+      } catch (err) {
+        if (!(err instanceof Refusal)) throw err;
+        return this._productResult(command, 'refused', err.reason, `pcmd-refused-${command}`);
+      }
+      return this._productResult(command, 'done', createdAnswer(made), `pcmd-result-${command}`);
+    });
+  }
+
   /** @private Post a product command answer; `command_closed` is success (`null`). */
-  async _productResult(command, status, productsOrReason, key) {
+  async _productResult(command, status, answer, key) {
     try {
-      return await this.client.postProductCommandResult(command, status, productsOrReason, key);
+      return await this.client.postProductCommandResult(command, status, answer, key);
     } catch (err) {
       if (!isCode(err, 'command_closed')) throw err;
       return null;
@@ -483,8 +554,9 @@ export class Site {
    * Catch up on anything a missed webhook did not deliver (run it every few minutes).
    * Stock notices are read after `last_notice`, which moves to each notice's
    * id once it is applied (only here, never from a webhook). With
-   * `onProductContent`, pending product commands are answered too (they have
-   * no webhook; this is how they arrive).
+   * `onProductContent` or `onCreateProduct`, pending product commands of the
+   * actions it answers are run too (they have no webhook; this is how they
+   * arrive).
    * @returns {Promise<{stock: number, prices: number, commands: number, productCommands: number}>}
    */
   async recover() {
@@ -522,9 +594,9 @@ export class Site {
         counts.commands += 1;
       }
     }
-    if (typeof this.callbacks.onProductContent === 'function') {
+    if (typeof this.callbacks.onProductContent === 'function' || typeof this.callbacks.onCreateProduct === 'function') {
       for (const cmd of (await this.client.listProductCommands('pending')) ?? []) {
-        if ((cmd?.state ?? 'pending') !== 'pending' || !isSendContent(cmd)) continue;
+        if ((cmd?.state ?? 'pending') !== 'pending' || !this._answers(cmd)) continue;
         await this.runProductCommand(cmd);
         counts.productCommands += 1;
       }

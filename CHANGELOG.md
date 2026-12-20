@@ -21,6 +21,15 @@ All notable changes to this library are documented here. The format follows
 - `recover()` answers pending product commands (there is no webhook for them)
   and reports `productCommands` in its counts.
 - `declare()` accepts `content`; `spec/site.yaml` updated to the new contract.
+- Draft products made on request (`create_product`): `declare()` accepts
+  `product_command`; `Site` callback `onCreateProduct(payload, command)`,
+  which must be idempotent per command, returns `{product: {group, url},
+  rows: [{key, id}]}` or throws `Refusal`. `runProductCommand()` dispatches by
+  `action` (unknown actions are skipped) and posts with the same keys
+  (`pcmd-result-<id>`, `pcmd-refused-<id>`); `recover()` runs both actions
+  when their callbacks are set. `client.postProductCommandResult()` also takes
+  the `{product, rows}` answer; types `CreateProductPayload`,
+  `CreateProductVariant`, `CreatedProduct`, `CreatedProductAnswer`.
 
 ## [0.1.1] - 2026-12-19
 

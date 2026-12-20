@@ -119,8 +119,9 @@ export class ContentLimitError extends Seller360Error {
 }
 
 /**
- * Throw this from `onOrderCommand` to refuse a Shipped or Cancel command, or
- * from `onProductContent` to refuse a product content request.
+ * Throw this from `onOrderCommand` to refuse a Shipped or Cancel command,
+ * from `onProductContent` to refuse a product content request, or from
+ * `onCreateProduct` to refuse making a product.
  *
  * The reason is shown to the seller in the panel: write a formal Persian
  * sentence of at most 300 characters.

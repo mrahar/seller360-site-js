@@ -195,3 +195,138 @@ test('recover does not poll product commands without onProductContent', async ()
   assert.equal(counts.productCommands, 0);
   assert.deepEqual(transport.requests.map((r) => r.path), ['/v1/site/stock-notices']);
 });
+
+// --- create_product --------------------------------------------------------------------
+
+const PAYLOAD = {
+  product: {
+    title: 'کلید کولر نمونه',
+    description: 'کلید کولر با بدنه‌ی پلی‌کربنات و قاب فلزی.',
+    brand: 'برند نمونه',
+    categories: [['لوازم برقی', 'کلید و پریز']],
+    images: ['https://dkstatic.example/1.jpg'],
+    status: 'draft',
+  },
+  variants: [
+    { key: 'SV-7K2M9Q', title: 'سفید', sku: 'PE1', barcode: '6260000000011', attributes: { رنگ: 'سفید' }, image: '', weight: 120, dimensions: { length: 12, width: 8, height: 4 }, regular_price: 1250000 },
+    { key: 'SV-8L3N0R', title: 'مشکی', sku: 'PE2', barcode: '6260000000028', attributes: { رنگ: 'مشکی' }, image: '', weight: 120, dimensions: { length: 12, width: 8, height: 4 }, regular_price: null },
+  ],
+};
+
+const createCommand = (command) => ({ command, action: 'create_product', rows: [], state: 'pending', reason: null, outcome: null, payload: PAYLOAD, created_at: '2026-12-20T10:05:40+03:30' });
+
+function createSite(transport, onCreateProduct, store = new MemoryStore(), onProductContent = null) {
+  const { client } = makeClient(transport);
+  const callbacks = { onStock: () => {}, onCreateProduct };
+  if (onProductContent) callbacks.onProductContent = onProductContent;
+  return new Site(client, store, callbacks);
+}
+
+test('postProductCommandResult sends {product, rows} for a create_product done; older shapes unchanged', async () => {
+  const transport = queue(ok({}), ok({}));
+  const { client } = makeClient(transport);
+  const answer = { product: { group: '120', url: 'https://shop.example.ir/wp-admin/post.php?post=120' }, rows: [{ key: 'SV-7K2M9Q', id: '1201' }] };
+  await client.postProductCommandResult('pcmd_m', 'done', answer, 'k-made');
+  await client.postProductCommandResult('pcmd_n', 'done', { product: { group: '7' } });
+  assert.deepEqual(transport.requests[0].json, { status: 'done', ...answer });
+  assert.equal(transport.requests[0].headers['Idempotency-Key'], 'k-made');
+  assert.deepEqual(transport.requests[1].json, { status: 'done', product: { group: '7' } });
+});
+
+test('runProductCommand: create_product makes two variants and posts the rows by key', async () => {
+  const transport = api({
+    'POST /v1/site/product-commands/pcmd_m/result': () => ok({
+      ...createCommand('pcmd_m'), state: 'done', outcome: { paired: ['1201', '1202'], held: [], product: { group: '120', url: 'https://shop.example.ir/p/120' } },
+    }),
+  });
+  const store = new LockRecordingStore();
+  const calls = [];
+  const site = createSite(transport, async (payload, command) => {
+    calls.push([payload, command]);
+    return {
+      product: { group: 120, url: 'https://shop.example.ir/p/120' },
+      rows: payload.variants.map((v, i) => ({ key: v.key, id: 1201 + i })),
+    };
+  }, store);
+  const answer = await site.runProductCommand(createCommand('pcmd_m'));
+  assert.deepEqual(calls, [[PAYLOAD, 'pcmd_m']], 'the callback receives the payload and the command ID');
+  assert.deepEqual(store.locks, ['product_command:pcmd_m']);
+  assert.deepEqual(transport.requests[0].json, {
+    status: 'done',
+    product: { group: '120', url: 'https://shop.example.ir/p/120' },
+    rows: [{ key: 'SV-7K2M9Q', id: '1201' }, { key: 'SV-8L3N0R', id: '1202' }],
+  });
+  assert.equal(transport.requests[0].headers['Idempotency-Key'], 'pcmd-result-pcmd_m');
+  assert.deepEqual(answer.outcome.paired, ['1201', '1202']);
+});
+
+test('runProductCommand: create_product read again is answered with the same product (idempotent callback)', async () => {
+  const transport = api({ 'POST /v1/site/product-commands/pcmd_i/result': () => ok({ state: 'done' }) });
+  const made = new Map(); // command ID → product, as a shop keeps it on the product.
+  let creations = 0;
+  const site = createSite(transport, (payload, command) => {
+    if (!made.has(command)) {
+      creations += 1;
+      made.set(command, { product: { group: '300' }, rows: payload.variants.map((v, i) => ({ key: v.key, id: `30${i}` })) });
+    }
+    return made.get(command);
+  });
+  await site.runProductCommand(createCommand('pcmd_i'));
+  await site.runProductCommand(createCommand('pcmd_i'));
+  assert.equal(creations, 1);
+  assert.deepEqual(transport.requests[0].json, transport.requests[1].json);
+  assert.deepEqual(transport.requests.map((r) => r.headers['Idempotency-Key']), ['pcmd-result-pcmd_i', 'pcmd-result-pcmd_i']);
+});
+
+test('runProductCommand: create_product Refusal posts refused with key pcmd-refused-<id>', async () => {
+  const transport = api({ 'POST /v1/site/product-commands/pcmd_q/result': () => ok({ state: 'refused' }) });
+  const site = createSite(transport, () => { throw new Refusal('ساخت کالا در این سایت امکان‌پذیر نیست.'); });
+  const answer = await site.runProductCommand(createCommand('pcmd_q'));
+  assert.deepEqual(transport.requests[0].json, { status: 'refused', reason: 'ساخت کالا در این سایت امکان‌پذیر نیست.' });
+  assert.equal(transport.requests[0].headers['Idempotency-Key'], 'pcmd-refused-pcmd_q');
+  assert.equal(answer.state, 'refused');
+});
+
+test('runProductCommand: create_product command_closed is success; a return without product.group throws', async () => {
+  const transport = api({ 'POST /v1/site/product-commands/pcmd_cc/result': () => fail(409, 'command_closed') });
+  const site = createSite(transport, () => ({ product: { group: '1' }, rows: [] }));
+  assert.equal(await site.runProductCommand(createCommand('pcmd_cc')), null);
+  await assert.rejects(createSite(transport, () => ({ rows: [] })).runProductCommand(createCommand('pcmd_bad')), TypeError);
+  assert.equal(transport.requests.length, 1, 'nothing sent for the bad return');
+});
+
+test('runProductCommand dispatches by action: each callback only for its own action, unknown skipped', async () => {
+  const transport = api({});
+  const contentOnly = contentSite(transport, () => { throw new Error('not for create_product'); });
+  assert.equal(await contentOnly.runProductCommand(createCommand('pcmd_1')), null);
+  const created = [];
+  const createOnly = createSite(transport, (p, c) => { created.push(c); });
+  assert.equal(await createOnly.runProductCommand({ command: 'pcmd_2', action: 'send_content', rows: ['1'] }), null);
+  assert.equal(await createOnly.runProductCommand({ command: 'pcmd_3', action: 'future_action', rows: [] }), null);
+  assert.deepEqual(created, []);
+  assert.equal(transport.requests.length, 0);
+});
+
+test('recover runs create_product and send_content commands whose callbacks are set', async () => {
+  const transport = api({
+    'GET /v1/site/stock-notices': () => ok([], { has_more: false }),
+    'GET /v1/site/product-commands': () => ok([
+      { command: 'pcmd_1', action: 'send_content', rows: ['1201'], state: 'pending' },
+      createCommand('pcmd_2'),
+      { command: 'pcmd_3', action: 'later_action', rows: [], state: 'pending' },
+    ]),
+    'POST /v1/site/product-commands/pcmd_1/result': () => ok(doneRow('pcmd_1', ['1201'], ['1201'])),
+    'POST /v1/site/product-commands/pcmd_2/result': () => ok({ state: 'done' }),
+  });
+  const site = createSite(transport, () => ({ product: { group: '9' }, rows: [] }), new MemoryStore(), () => [{ group: '120' }]);
+  assert.deepEqual(await site.recover(), { stock: 0, prices: 0, commands: 0, productCommands: 2 });
+
+  // With only onCreateProduct, send_content commands are left alone.
+  const only = api({
+    'GET /v1/site/stock-notices': () => ok([], { has_more: false }),
+    'GET /v1/site/product-commands': () => ok([{ command: 'pcmd_1', action: 'send_content', rows: ['1'], state: 'pending' }, createCommand('pcmd_2')]),
+    'POST /v1/site/product-commands/pcmd_2/result': () => ok({ state: 'done' }),
+  });
+  assert.equal((await createSite(only, () => ({ product: { group: '9' }, rows: [] })).recover()).productCommands, 1);
+  assert.deepEqual(only.requests.map((r) => `${r.method} ${r.path}`).slice(-1), ['POST /v1/site/product-commands/pcmd_2/result']);
+});

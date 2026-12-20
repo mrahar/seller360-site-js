@@ -194,8 +194,8 @@ console.log(await site.recover()); // { stock: 3, prices: 0, commands: 1, produc
 It pages stock notices after `last_notice` (moving it after each applied
 notice), reads **all** pending price
 pages before acknowledging any (the pending list shrinks with each
-acknowledgement), runs pending order commands, and (with `onProductContent`)
-answers pending product commands.
+acknowledgement), runs pending order commands, and (with `onProductContent`
+or `onCreateProduct`) answers pending product commands of those actions.
 
 ## Product content requests
 
@@ -236,6 +236,66 @@ product), and the API does not allow splitting it: over the limits,
 `runProductCommand()` throws `ContentLimitError` before sending anything;
 refuse such a request instead. The answer's `outcome` lists the rows
 `collected`, the rows `missing`, and the fields `dropped` per row.
+
+## Creating products from Seller 360
+
+The seller can move a product from Seller 360 to the site («انتقال کالا»): the
+site makes it as a **draft** (never published), one variant per item of
+`payload.variants`. Declare `product_command` to receive these requests; they
+arrive only while observe mode is off and editing the site from Seller 360
+(«ویرایش سایت از سلر ۳۶۰») is on, and they do not expire. Like content
+requests they have no webhook: `recover()` polls for them.
+
+```js
+const site = new Site(client, store, {
+  onStock,
+  async onCreateProduct(payload, command) {
+    // IDEMPOTENT PER COMMAND: a request read again after a lost answer must be
+    // answered with the product already made for it, never a second product.
+    const existing = await shop.findProductByMeta('s360_command', command);
+    if (existing) return existing.answer();
+
+    if (!(await shop.canCreateProducts())) {
+      throw new Refusal('ساخت کالا در این سایت امکان‌پذیر نیست.');
+    }
+    const product = await shop.createDraft({
+      title: payload.product.title,
+      description: payload.product.description,
+      brand: payload.product.brand,
+      categories: payload.product.categories, // paths, top down
+      images: payload.product.images,          // full URLs, the first is the main one
+      meta: { s360_command: command },         // keep the command ID on what you make
+    });
+    const rows = [];
+    for (const v of payload.variants) {
+      const variant = await product.addVariant({
+        title: v.title, sku: v.sku, barcode: v.barcode, attributes: v.attributes,
+        image: v.image, weight: v.weight, dimensions: v.dimensions,
+        price: toSiteCurrency(v.regular_price, 'IRT'), // rials → shop currency; null stays null
+      });
+      rows.push({ key: v.key, id: variant.id });     // key: the Seller 360 variant code (SV)
+    }
+    return { product: { group: product.id, url: product.editUrl }, rows };
+  },
+});
+await client.declare(['price', 'order_command', 'content', 'product_command']);
+```
+
+**The callback must be idempotent per `command`.** Keep the command ID on the
+product you make (a meta field, a column) and look it up first: if the answer
+was lost and the same request is read again, return the product already made.
+The helper runs the callback under `store.lock("product_command:<id>")` and
+answers with key `pcmd-result-<id>` (`refused`: `pcmd-refused-<id>`), so two
+runs at once do not overlap and the same answer gives the same result.
+
+Return `{product: {group, url}, rows: [{key, id}]}`: `group` is the made
+product's ID (the group of its rows), `url` its address (a draft's edit page),
+and one row per variant `key`. Seller 360 pairs each row with its variant; the
+answer's `outcome` lists `paired` rows, `held` rows (their variant was paired
+with another row meanwhile, left for the seller) and the `product`. A `key`
+that was not asked for is ignored. `regular_price` is in rials (or `null`):
+convert it with `toSiteCurrency`. The raw call is
+`client.postProductCommandResult(command, 'done', { product, rows }, key)`.
 
 ## Checkout: hold and confirm
 

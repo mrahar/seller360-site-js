@@ -107,8 +107,11 @@ export class ContentLimitError extends Seller360Error {
 
 // --- API shapes (from spec/site.yaml) ----------------------------------------------------
 
-/** `content`: the site answers product content requests (`GET /v1/site/product-commands`). */
-export type Accept = 'price' | 'order_command' | 'content';
+/**
+ * `content`: the site answers product content requests; `product_command`: it
+ * makes draft products on request (both read from `GET /v1/site/product-commands`).
+ */
+export type Accept = 'price' | 'order_command' | 'content' | 'product_command';
 export type ShopCurrency = 'IRR' | 'IRT' | 'IRHR' | 'IRHT';
 
 export interface Pager {
@@ -327,23 +330,75 @@ export interface OrderCommandRow extends OrderCommand {
   created_at: string;
 }
 
-/** A product command (`SiteProductCommandRow`). Today the only action is `send_content`. */
+/** A product command (`SiteProductCommandRow`): `send_content` or `create_product`. */
 export interface ProductCommandRow {
   /** The command ID, prefixed `pcmd_`. */
   command: string;
-  action: 'send_content';
-  /** The IDs of the rows whose content is requested. */
+  action: 'send_content' | 'create_product';
+  /** The IDs of the rows whose content is requested (`send_content`; empty for `create_product`). */
   rows: string[];
+  /** `create_product` only: the product to make; otherwise `null`. */
+  payload?: CreateProductPayload | null;
   state: 'pending' | 'done' | 'refused' | 'expired';
   reason: string | null;
   /** The result of a `done` answer. */
   outcome: {
-    collected: string[];
-    missing: string[];
+    collected?: string[];
+    missing?: string[];
     /** Row ID → the names of the fields whose values were dropped. */
-    dropped: Record<string, string[]>;
+    dropped?: Record<string, string[]>;
+    /** `create_product`: the made rows paired with their variants. */
+    paired?: string[];
+    /** `create_product`: the made rows left for the seller to pair. */
+    held?: string[];
+    /** `create_product`: the made product. */
+    product?: CreatedProduct;
   } | null;
   created_at: string;
+}
+
+/** `create_product`: the product to make, always as a draft. */
+export interface CreateProductPayload {
+  product: {
+    title: string;
+    description: string;
+    brand: string;
+    /** Category paths, top down. */
+    categories: string[][];
+    /** Full image URLs; the first is the main one. */
+    images: string[];
+    status: 'draft';
+  };
+  variants: CreateProductVariant[];
+}
+
+/** One variant to make; answer with its `key`. */
+export interface CreateProductVariant {
+  /** The Seller 360 variant code (SV). */
+  key: string;
+  title: string;
+  sku: string;
+  barcode: string;
+  attributes: Record<string, string>;
+  image: string;
+  /** Grams. */
+  weight: number | null;
+  /** Centimetres. */
+  dimensions: SiteDimensions | null;
+  /** Rials, or `null`; convert with `toSiteCurrency`. */
+  regular_price: number | null;
+}
+
+/** The made product: its ID (the group of its rows) and address (a draft's edit page). */
+export interface CreatedProduct {
+  group: string;
+  url?: string;
+}
+
+/** The `done` answer to `create_product`: the made product and the row made for each variant `key`. */
+export interface CreatedProductAnswer {
+  product: CreatedProduct;
+  rows: Array<{ key: string; id: string }>;
 }
 
 /** The package size in centimetres; all three are required. */
@@ -507,8 +562,12 @@ export class Client {
   postCommandResult(command: string, status: 'done' | 'refused', reason?: string | null, key?: string): Promise<OrderCommandRow>;
   /** Product commands not answered yet; there is no webhook, so poll. */
   listProductCommands(state?: 'pending'): Promise<ProductCommandRow[]>;
-  /** `done` with the products (≤ 100 products, ≤ 500 variants), or `refused` with the reason. */
+  /**
+   * `done` with the products (`send_content`; ≤ 100 products, ≤ 500 variants) or
+   * with `{product, rows}` (`create_product`), or `refused` with the reason.
+   */
   postProductCommandResult(command: string, status: 'done', products: SiteProductContent[], key?: string): Promise<ProductCommandRow>;
+  postProductCommandResult(command: string, status: 'done', answer: CreatedProductAnswer, key?: string): Promise<ProductCommandRow>;
   postProductCommandResult(command: string, status: 'refused', reason: string, key?: string): Promise<ProductCommandRow>;
 }
 
@@ -595,6 +654,16 @@ export interface SiteCallbacks {
   onOrderShort?(event: OrderShortEvent, envelope: WebhookEvent<OrderShortEvent>): MaybePromise<unknown>;
   /** Return the content of the products of `rows`; throw `Refusal(reason)` to refuse. */
   onProductContent?(rows: string[]): MaybePromise<SiteProductContent[]>;
+  /**
+   * Make one draft product from `payload`; return the made product and the row
+   * made for each variant `key`; throw `Refusal(reason)` to refuse.
+   * Must be idempotent per `command`: keep the command ID on what you make and,
+   * when a product was already made for it, return that product again.
+   */
+  onCreateProduct?(
+    payload: CreateProductPayload,
+    command: string,
+  ): MaybePromise<{ product: { group: string | number; url?: string }; rows: Array<{ key: string; id: string | number }> }>;
 }
 
 export interface SiteOptions {
@@ -641,12 +710,13 @@ export class Site {
    */
   runCommand(data: OrderCommand): Promise<'done' | 'refused' | null>;
   /**
-   * Under `store.lock("product_command:<id>")`: calls `onProductContent`, then
-   * posts `done` (key `pcmd-result-<id>`) or, on `Refusal`, `refused` (key
+   * Dispatches by `action`. Under `store.lock("product_command:<id>")`: calls
+   * `onProductContent` (`send_content`) or `onCreateProduct` (`create_product`),
+   * then posts `done` (key `pcmd-result-<id>`) or, on `Refusal`, `refused` (key
    * `pcmd-refused-<id>`). Throws `ContentLimitError` before sending when over
-   * 100 products or 500 variants. `null` when closed, skipped or no callback.
+   * 100 products or 500 variants. `null` when closed, an unknown action, or no callback.
    */
-  runProductCommand(data: { command: string; action?: string; rows: string[] }): Promise<ProductCommandRow | null>;
+  runProductCommand(data: { command: string; action?: string; rows?: string[]; payload?: CreateProductPayload | null }): Promise<ProductCommandRow | null>;
   recover(): Promise<{ stock: number; prices: number; commands: number; productCommands: number }>;
   pushOrderHistory(orders: Iterable<PastOrder> | AsyncIterable<PastOrder>): Promise<PastOrdersWritten>;
 }
