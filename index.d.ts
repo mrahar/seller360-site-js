@@ -1,4 +1,4 @@
-// Type definitions for seller360-site 0.1.1 (hand-written; the source is plain JavaScript in src/).
+// Type definitions for seller360-site 0.2.0 (hand-written; the source is plain JavaScript in src/).
 // Server-side only: the site connection key must never reach a browser.
 
 // --- Transport ---------------------------------------------------------------------------
@@ -454,7 +454,7 @@ export interface ClientOptions {
   random?: () => number;
 }
 
-export const VERSION: '0.1.1';
+export const VERSION: '0.2.0';
 export const USER_AGENT: string;
 /** operationId → client method name. */
 export const OPERATIONS: Readonly<Record<string, string>>;

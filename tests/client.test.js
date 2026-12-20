@@ -22,7 +22,7 @@ test('headers: bearer key, JSON, User-Agent', async () => {
   assert.equal(r.headers.Authorization, 'Bearer s360_site_test_key');
   assert.equal(r.headers.Accept, 'application/json');
   assert.equal(r.headers['User-Agent'], USER_AGENT);
-  assert.equal(USER_AGENT, 'seller360-site-js/0.1.1');
+  assert.equal(USER_AGENT, 'seller360-site-js/0.2.0');
   assert.equal(r.headers['Idempotency-Key'], undefined);
   assert.equal(r.timeout, 15);
 });

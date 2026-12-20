@@ -20,7 +20,7 @@ import {
 import { FetchTransport } from './transport.js';
 
 /** The library version, also sent in the User-Agent. */
-export const VERSION = '0.1.1';
+export const VERSION = '0.2.0';
 
 /** The User-Agent sent with every request. */
 export const USER_AGENT = `seller360-site-js/${VERSION}`;

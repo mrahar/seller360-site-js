@@ -1,6 +1,6 @@
 {
   "name": "seller360-site",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Seller 360 site channel SDK for Node.js: stock, holds, orders, prices, order commands and signed webhooks (server-side only).",
   "type": "module",
   "main": "./src/index.js",
