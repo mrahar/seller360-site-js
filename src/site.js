@@ -49,7 +49,8 @@ const isSendContent = (command) => (command?.action ?? SEND_CONTENT) === SEND_CO
  * @param {object[]} products
  */
 function checkContentLimits(products) {
-  const variants = products.reduce((sum, p) => sum + (Array.isArray(p?.variants) ? p.variants.length : 0), 0);
+  // A product without variants is one variant (its own row), as the server counts it.
+  const variants = products.reduce((sum, p) => sum + (Array.isArray(p?.variants) && p.variants.length ? p.variants.length : 1), 0);
   const advice = 'The API does not allow splitting it: refuse the request or send fewer products.';
   if (products.length > CONTENT_PRODUCTS) {
     throw new ContentLimitError(
